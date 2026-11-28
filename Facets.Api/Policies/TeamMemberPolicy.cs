@@ -15,6 +15,17 @@ public sealed class TeamMemberPolicy : IAuthPolicyApplyer
                 policy.Requirements.Add(new UserClaimRequirement(ApplicationClaimValues.TeamMemberRegistration.Register));
             });
         
+        // Profile photo upload is needed both when registering a new member (Register)
+        // and when updating an existing member (UpdateTeamMember). Either claim is sufficient;
+        // no other endpoint is widened.
+        options.AddPolicy(ApplicationAuthPolicy.TeamMemberPolicy.ManageProfileImage,
+            policy =>
+            {
+                policy.Requirements.Add(new UserClaimRequirement(
+                    ApplicationClaimValues.TeamMemberRegistration.Register,
+                    ApplicationClaimValues.TeamMemberRegistration.UpdateTeamMember));
+            });
+
         options.AddPolicy(ApplicationAuthPolicy.TeamMemberPolicy.UploadAttachments,
             policy =>
             {

@@ -18,7 +18,8 @@ import { KeyValue } from 'src/app/core/models/key-value.model';
 import { SharedService } from 'src/app/core/services/shared.service';
 import { TeamMemberSearchModel } from '../models/team-member-search.model';
 import { patterns } from 'src/app/core/extensions/rejex-pattern';
-import { Observable, fromEvent, map, merge, startWith } from 'rxjs';
+import { Observable, fromEvent, map, merge, of, startWith, switchMap, tap } from 'rxjs';
+import { AuthService } from '../../auth/services/auth.service';
 import { AssignTeamMemberToEventModel } from '../models/assign-team-member-to-events.model';
 import { EventTeamMemberService } from '../services/event-team-member.service';
 import { TeamMemberDocumentModel } from '../models/team-member-document.model';
@@ -67,6 +68,14 @@ export class TeamMemberCreateComponent implements OnInit, AfterViewInit {
   nicFileList: File[] = [];
   otherFileList: File[] = [];
 
+  // Returning-member save progress. Completed steps are remembered so that a retry after a
+  // partial failure only repeats what has not succeeded yet (and never assigns twice).
+  private detailsBaseline = '';
+  private savedDetails = '';
+  private uploadedPhoto: File | null = null;
+  private uploadedAttachments = new Set<File>();
+  private assignedToEvent = false;
+
   validationModel: ValidationModel = new ValidationModel();
 
   router = inject(Router);
@@ -76,6 +85,7 @@ export class TeamMemberCreateComponent implements OnInit, AfterViewInit {
   toasterService = inject(ToasterService);
   modalService = inject(ModalService);
   sharedService = inject(SharedService);
+  authService = inject(AuthService);
 
   @Output() isAttachment = new EventEmitter<boolean>();
   @ViewChildren(FormControlName, { read: ElementRef }) formInputElements: ElementRef[];
@@ -244,7 +254,32 @@ export class TeamMemberCreateComponent implements OnInit, AfterViewInit {
     this.router.navigate(['admin/team-member'])
   }
 
+  /**
+   * Clears everything that belongs to the previously searched member (photo selection, attachments,
+   * member id, save progress). Called when a new search starts and again when a result is applied.
+   */
+  resetMemberState() {
+    this.fileList = [];
+    this.nicFileList = [];
+    this.otherFileList = [];
+    this.nicFileDatas = [];
+    this.otherFileDatas = [];
+    this.nicFileModels = [];
+    this.otherFileModels = [];
+    this.teamMemberDocumentModel = [];
+    this.teamMemberId = null;
+    this.isUpdate = false;
+    this.createTeamMemberModel.imageURL = '';
+    this.imageURL = '../../assets/images/no-image.png';
+    this.detailsBaseline = '';
+    this.savedDetails = '';
+    this.uploadedPhoto = null;
+    this.uploadedAttachments = new Set<File>();
+    this.assignedToEvent = false;
+  }
+
   patchTeamMember(teamMemberSearchModel: TeamMemberSearchModel) {
+    this.resetMemberState();
     this.teamMemberSearchModel = teamMemberSearchModel;
     this.isView = true;
     this.imageURL = teamMemberSearchModel.imageURL;
@@ -294,11 +329,19 @@ export class TeamMemberCreateComponent implements OnInit, AfterViewInit {
       map(value => this._filter(value || '')),
     );
 
-    if (teamMemberSearchModel.teamMemberId !== null) {
+    if (teamMemberSearchModel.teamMemberId !== null && teamMemberSearchModel.teamMemberId !== '') {
       this.teamMemberId = teamMemberSearchModel.teamMemberId;
       this.getTeamMemberAttachments(teamMemberSearchModel);
       this.isUpdate = true;
     }
+
+    this.detailsBaseline = this.detailsSnapshot();
+  }
+
+  /** Snapshot of the editable profile details (pass category is saved by the assignment itself). */
+  private detailsSnapshot(): string {
+    const { passCategoryId, eventId, imageURL, ...details } = this.teamMemberForm.getRawValue();
+    return JSON.stringify(details);
   }
 
   private getTeamMemberAttachments(teamMemberSearchModel: TeamMemberSearchModel) {
@@ -319,75 +362,108 @@ export class TeamMemberCreateComponent implements OnInit, AfterViewInit {
     });
   }
 
-  updateRegisteredTeamMember(teamMemberId: string) {
+  private stepError(step: string, err: any): ErrorResponse {
+    const detail = err?.errors?.[0]?.value?.[0] ?? 'The request failed. Please try again.';
+    return { traceId: err?.traceId ?? null, success: false, errors: [{ key: step, value: [detail] }] } as ErrorResponse;
+  }
+
+  /**
+   * Save for a team member who already exists (returning / previous-year member).
+   * Sequence (each step waits for the previous one):
+   *   1. validate + permission pre-check (nothing is sent if anything required is not allowed)
+   *   2. update profile details (only if they changed)
+   *   3. upload the newly selected photo (only if one was selected; otherwise the existing photo is kept)
+   *   4. upload newly added NIC / other attachments (only if any)
+   *   5. assign the member to the selected event (idempotent on the server)
+   * Success message and navigation happen only after every required step succeeded. On failure the page
+   * stays as it is, the failed step is named, and a retry skips the steps that already succeeded.
+   */
+  saveReturningMember() {
+    if (this.isBlocked) { return; }
+
     this.isFormSubmitted = true;
     this.validate();
     if (this.teamMemberForm.invalid) { return; }
 
-    let passCategory = this.passCategories.find(s => s.key == this.teamMemberForm.get('passCategoryId')?.value);
+    const teamMemberId = this.teamMemberId;
+    if (!teamMemberId) { return; }
 
-    this.isBlocked = true;
-    
-    if (passCategory == null) {
+    const passCategoryId = this.teamMemberForm.get('passCategoryId')?.value;
+    if (this.passCategories.find(s => s.key == passCategoryId) == null) {
       this.toasterService.warning("This Pass Category is not available for this event", "Invalid Pass Category");
-      this.isBlocked = false;
-      this.isFormSubmitted = false;
       return;
     }
 
-    this.updateTeamMemberModel = Object.assign(this.updateTeamMemberModel, this.teamMemberForm.value);
-    this.updateTeamMemberModel.countryId = this.countries.find(f => f.value == this.updateTeamMemberModel.countryId)?.key!;
+    const snapshot = this.detailsSnapshot();
+    const needsDetails = snapshot !== this.detailsBaseline && snapshot !== this.savedDetails;
+    const photo = this.fileList.length > 0 ? this.fileList[0] : null;
+    const needsPhoto = photo !== null && photo !== this.uploadedPhoto;
+    const pendingAttachments = [...this.nicFileList, ...this.otherFileList].filter(f => !this.uploadedAttachments.has(f));
+    const needsAttachments = pendingAttachments.length > 0;
 
-    this.teamMemberService.updateTeamMember(teamMemberId, this.updateTeamMemberModel)
-      .subscribe({
-        next: () => {
-          if (this.fileList.length > 0) {
-            this.uploadImage(teamMemberId);
-          }
-          this.isBlocked = false;
-          this.isFormSubmitted = false;
-          this.isUpdate = false;
-          this.router.navigate(['admin/team-member']);
-          this.toasterService.successfullyUpdated("Team Member");
-        },
-        error: (err: ErrorResponse) => {
-          this.isBlocked = false;
-          this.isFormSubmitted = false;
-          this.toasterService.error(err);
-        }
-      })
-  }
-
-  assignToEvent(teamMemberId: string) {
-
-    this.isBlocked = true;
-
-    let passCategory = this.passCategories.find(s => s.key == this.teamMemberForm.get('passCategoryId')?.value);
-
-    if (passCategory == null) {
-      this.toasterService.warning("This Pass Category is not available for this event", "Invalid Pass Category");
-      this.isBlocked = false;
-      this.isFormSubmitted = false;
-      return;
+    // Permission pre-check: refuse before anything is saved, so the member is never left half-updated.
+    const can = (perms: string[]) => this.authService.hasPermissionAuthorization([this.superAdminPermissions.all, ...perms]);
+    const reg = this.teamMemberRegistrationPermissions;
+    if (needsDetails && !can([reg.update])) {
+      return this.toasterService.warning('You do not have permission to update team member details.', 'Not permitted');
+    }
+    if (needsPhoto && !can([reg.register, reg.update])) {
+      return this.toasterService.warning('You do not have permission to upload a profile photo.', 'Not permitted');
+    }
+    if (needsAttachments && !can([reg.register])) {
+      return this.toasterService.warning('You do not have permission to upload attachments.', 'Not permitted');
     }
 
-    this.assignTeamMemberToEventModel.initialize(teamMemberId, this.teamMemberForm.get('passCategoryId')?.value, this.eventId!)
+    this.isBlocked = true;
+    let step = 'Update details';
 
-    this.eventTeamMemberService.assignEventAndPassCategory(this.assignTeamMemberToEventModel)
-      .subscribe({
-        next: () => {
-          this.isBlocked = false;
-          this.isFormSubmitted = false;
-          this.isUpdate = false;
-          this.toasterService.success("Team Member Assigned to event successfully", "Team Member Assign to Event");
-          this.router.navigate(['admin/team-member']);
-        },
-        error: (err: ErrorResponse) => {
-          this.isBlocked = false;
-          this.isFormSubmitted = false;
-          this.toasterService.error(err);
-        }
+    const details$: Observable<any> = needsDetails
+      ? (() => {
+          const model = Object.assign(this.updateTeamMemberModel, this.teamMemberForm.value);
+          model.countryId = this.countries.find(f => f.value == model.countryId)?.key!;
+          return this.teamMemberService.updateTeamMember(teamMemberId, model)
+            .pipe(tap(() => { this.savedDetails = snapshot; }));
+        })()
+      : of(null);
+
+    details$.pipe(
+      switchMap((): Observable<any> => {
+        step = 'Photo upload';
+        return needsPhoto
+          ? this.teamMemberService.uploadImage(teamMemberId, [photo!]).pipe(tap(() => { this.uploadedPhoto = photo; }))
+          : of(null);
+      }),
+      switchMap((): Observable<any> => {
+        step = 'Attachment upload';
+        if (!needsAttachments) { return of(null); }
+        const formData = new FormData();
+        this.InitializeNicAttachment(formData);
+        this.InitializeOtherAttachment(formData);
+        return this.teamMemberService.uploadDocument(teamMemberId, formData)
+          .pipe(tap(() => pendingAttachments.forEach(f => this.uploadedAttachments.add(f))));
+      }),
+      switchMap((): Observable<any> => {
+        step = 'Assign to event';
+        if (this.assignedToEvent) { return of(null); }
+        this.assignTeamMemberToEventModel.initialize(teamMemberId, passCategoryId, this.eventId!);
+        return this.eventTeamMemberService.assignEventAndPassCategory(this.assignTeamMemberToEventModel)
+          .pipe(tap(() => { this.assignedToEvent = true; }));
       })
+    ).subscribe({
+      next: () => {
+        this.isBlocked = false;
+        this.isFormSubmitted = false;
+        this.isUpdate = false;
+        this.toasterService.success("Team Member saved and assigned to the event successfully", "Team Member Assign to Event");
+        this.router.navigate(['admin/team-member']);
+      },
+      error: (err: ErrorResponse) => {
+        this.isBlocked = false;
+        this.isFormSubmitted = false;
+        this.toasterService.error(this.stepError(`${step} failed`, err));
+        this.toasterService.warning('Nothing was lost. Fix the problem and press Save again; steps that already succeeded will not be repeated.', 'Save incomplete');
+      }
+    });
   }
 
   assignEventAndPassCategoryToTeamMember(teamMemberId: string) {

@@ -132,20 +132,25 @@ public sealed class TeamMemberService : ITeamMemberService
 
         if (teamMember is null) return new(new NotFoundException(nameof(teamMemberId), "Team Member", teamMemberId));
 
-        if (teamMember.TeamMemberEvents.Count > 0)
+        var teamMemberEvent = teamMember.TeamMemberEvents
+            .FirstOrDefault(s => s.TeamMemberId == teamMemberId && s.EventId == eventId);
+
+        if (teamMemberEvent is null)
         {
-            var teamMemberEvent = teamMember.TeamMemberEvents.Where(s => s.TeamMemberId == teamMemberId && s.EventId == eventId).First();
+            teamMember.AssignTeamMemberEvent(eventId, passCategoryId);
+        }
+        else if (teamMemberEvent.ActiveStatus is TeamMemberStatus.Active)
+        {
+            // Idempotent: a retry of an already-completed assignment with the same pass category succeeds
+            // without creating a duplicate row or a second "Registered" activity.
+            if (teamMemberEvent.PassCategoryId == passCategoryId) return new();
 
-            if (teamMemberEvent.ActiveStatus is TeamMemberStatus.Active)
-            {
-                return new(new OperationFailedException(nameof(eventId), "This Team Member is already assigned to the current Event"));
-            }
-
-            teamMemberEvent.AddTeamMemberToEvent();
+            return new(new OperationFailedException(nameof(eventId), "This Team Member is already assigned to the current Event with a different pass category"));
         }
         else
         {
-            teamMember.AssignTeamMemberEvent(eventId, passCategoryId);
+            // Previously cancelled: re-activate and apply the pass category that was selected now.
+            teamMemberEvent.ReactivateWithPassCategory(passCategoryId);
         }
 
         await _teamMemberRepository.SaveChangesAsync(token: cancellationToken);
@@ -161,7 +166,14 @@ public sealed class TeamMemberService : ITeamMemberService
 
         var teamMemberEvent = teamMember.TeamMemberEvents.Where(s => s.TeamMemberId == teamMemberId && s.EventId == updateTeamMemberDto.EventId).FirstOrDefault();
 
-        if (teamMemberEvent is not null) teamMemberEvent.AssignTeamMemberPassCategory(updateTeamMemberDto.PassCategoryId);
+        // Only touch the event registration when it is active and the category really changed;
+        // avoids spurious "Registered" activities and never changes a cancelled registration.
+        if (teamMemberEvent is not null
+            && teamMemberEvent.ActiveStatus is TeamMemberStatus.Active
+            && teamMemberEvent.PassCategoryId != updateTeamMemberDto.PassCategoryId)
+        {
+            teamMemberEvent.AssignTeamMemberPassCategory(updateTeamMemberDto.PassCategoryId);
+        }
 
         teamMember.UpdateTeamMember(
             updateTeamMemberDto.FirstName,

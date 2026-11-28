@@ -4,7 +4,7 @@
 </header>
 <section class="container">
     <facets-verify-nic-passport [memberType]="'teamMember'" (sendSearchValueChange)="isView = false"
-        (sendTeamMemberSearchModel)="patchTeamMember($event)"></facets-verify-nic-passport>
+        (sendTeamMemberSearchModel)="patchTeamMember($event)" (searchStarted)="resetMemberState()"></facets-verify-nic-passport>
 
     <div class="info-card mt-4" *ngIf="isView">
         <div class="card-h container-fluid">
@@ -167,14 +167,9 @@
         <button type="button" class="btn btn-light mr-2" (click)="discard()">Discard</button>
         <button type="button" class="btn btn-primary" (click)="create()" *ngIf="!isUpdate"
             [facetsAuthorization]="[superAdminPermissions.all, teamMemberRegistrationPermissions.register]">Save</button>
-        <!-- <button type="button" class="btn btn-primary" (click)="updateRegisteredTeamMember(teamMemberId!)"
-            [facetsAuthorization]="[superAdminPermissions.all, teamMemberRegistrationPermissions.update]"
-            *ngIf="isUpdate == true"
-            [facetsAuthorization]="[superAdminPermissions.all, teamMemberRegistrationPermissions.register]">Update
-            Profile</button> -->
-        <button type="button" class="btn btn-primary" (click)="assignToEvent(teamMemberId!)"
-            [facetsAuthorization]="[superAdminPermissions.all, teamMemberRegistrationPermissions.update]"
-            *ngIf="isUpdate == true"
-            [facetsAuthorization]="[superAdminPermissions.all, teamMemberRegistrationPermissions.register]">Save</button>
+        <button type="button" class="btn btn-primary" (click)="saveReturningMember()"
+            [disabled]="isBlocked"
+            [facetsAuthorization]="[superAdminPermissions.all, teamMemberRegistrationPermissions.register, teamMemberRegistrationPermissions.update]"
+            *ngIf="isUpdate == true">Save</button>
     </div>
 </section>

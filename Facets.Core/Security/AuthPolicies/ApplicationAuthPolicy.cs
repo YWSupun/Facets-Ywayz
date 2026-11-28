@@ -70,6 +70,8 @@ public sealed class ApplicationAuthPolicy
         public const string UpdateTeamMember = ApplicationClaimValues.TeamMemberRegistration.UpdateTeamMember;
         public const string GenerateTeamMemberPass = ApplicationClaimValues.TeamMemberRegistration.GenerateTeamMemberPass;
         public const string CancelTeamMemberRegistration = ApplicationClaimValues.TeamMemberRegistration.CancelTeamMemberRegistration;
+        /// <summary>Policy name (not a claim). Satisfied by Register OR UpdateTeamMember (or SuperAdmin.All).</summary>
+        public const string ManageProfileImage = "teamMemberRegistration.manage-profile-image";
     }
 
     public sealed class ReportPolicy

@@ -300,8 +300,7 @@
                         <button type="button" class="btn btn-light mr-2" (click)="discard()">Discard</button>
                         <button type="button" class="btn btn-primary" (click)="updateTeamMember(teamMemberId!)"
                             [facetsAuthorization]="[superAdminPermissions.all, teamMemberRegistrationPermissions.update]"
-                            *ngIf="isEdit == true"
-                            [facetsAuthorization]="[superAdminPermissions.all, teamMemberRegistrationPermissions.register]">Update</button>
+                            *ngIf="isEdit == true">Update</button>
                     </div>
                 </div>
             </div>

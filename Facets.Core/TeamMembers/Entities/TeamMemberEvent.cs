@@ -49,6 +49,17 @@ public sealed class TeamMemberEvent : EntityBase, ICreatedAudit, IUpdatedAudit, 
         RegisterDomainEvent(new TeamMemberEventRegisterationCancellingEvent(this));
     }
 
+    /// <summary>
+    /// Re-activates a previously cancelled registration and applies the requested pass category
+    /// in one step (raises a single registering domain event).
+    /// </summary>
+    public void ReactivateWithPassCategory(Guid passCategoryId)
+    {
+        PassCategoryId = passCategoryId;
+        ActiveStatus = TeamMemberStatus.Active;
+        RegisterDomainEvent(new TeamMemberRegisteringToEventEvent(this));
+    }
+
     public void AddTeamMemberToEvent()
     {
         ActiveStatus = TeamMemberStatus.Active;

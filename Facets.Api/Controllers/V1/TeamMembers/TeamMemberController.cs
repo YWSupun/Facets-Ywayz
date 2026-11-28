@@ -54,7 +54,7 @@ public sealed class TeamMemberController : AdminAppControllerBase
     }
 
     [HttpPost("{id}/profile-image")]
-    [Authorize(policy: ApplicationAuthPolicy.TeamMemberPolicy.Register)]
+    [Authorize(policy: ApplicationAuthPolicy.TeamMemberPolicy.ManageProfileImage)]
     [ProducesResponseType(typeof(ResponseResult<FileDto>), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ErrorResponse), StatusCodes.Status404NotFound)]
     public async Task<ActionResult> AddTeamMemberProfileImage([FromRoute] Guid id, IFormFile file)

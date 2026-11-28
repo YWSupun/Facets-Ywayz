@@ -1,5 +1,6 @@
 import { CommonModule } from '@angular/common';
-import { Component, ElementRef, EventEmitter, Input, OnChanges, OnInit, Output, Renderer2, SimpleChanges, ViewChild, inject } from '@angular/core';
+import { Component, ElementRef, EventEmitter, Input, OnChanges, OnDestroy, OnInit, Output, Renderer2, SimpleChanges, ViewChild, inject } from '@angular/core';
+import { Subscription } from 'rxjs';
 import { NgForm } from '@angular/forms';
 import { ErrorResponse } from 'src/app/core/models/error-response.model';
 import { ResponseResult } from 'src/app/core/models/response-result.model';
@@ -20,7 +21,16 @@ import { SharedModule } from 'src/app/shared/shared.module';
   standalone: true,
   imports: [CommonModule, SharedModule, MaterialModule]
 })
-export class VerifyNicPassportComponent implements OnInit, OnChanges {
+export class VerifyNicPassportComponent implements OnInit, OnChanges, OnDestroy {
+
+  // Only the most recent team member search may emit; an older in-flight response is cancelled
+  // so it can never restore a previously searched member's data.
+  private teamMemberSearchSub?: Subscription;
+  @Output() searchStarted = new EventEmitter<void>();
+
+  ngOnDestroy(): void {
+    this.teamMemberSearchSub?.unsubscribe();
+  }
 
   isFormSubmitted = false;
   isBlocked = false;
@@ -107,7 +117,9 @@ export class VerifyNicPassportComponent implements OnInit, OnChanges {
     if (verficationForm.invalid) { return; }
 
     this.isBlocked = true;
-    this.teamMemberService.searchTeamMember(this.searchValue).subscribe({
+    this.searchStarted.emit();
+    this.teamMemberSearchSub?.unsubscribe();
+    this.teamMemberSearchSub = this.teamMemberService.searchTeamMember(this.searchValue).subscribe({
       next: (result: ResponseResult<TeamMemberSearchModel>) => {
         this.isFormSubmitted = false;
         this.teamMemberSearchModel = result.data;

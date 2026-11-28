@@ -13,7 +13,7 @@ import { FormBuilder, FormControlName, FormGroup, Validators } from '@angular/fo
 import { UpdateTeamMemberModel } from '../models/update-team-member.model';
 import { ValidationModel } from 'src/app/shared/validators/validation.model';
 import { GenericValidator } from 'src/app/shared/validators/forms-error-validator';
-import { Observable, fromEvent, map, merge, startWith } from 'rxjs';
+import { Observable, fromEvent, map, merge, of, startWith, switchMap } from 'rxjs';
 import { KeyValue } from '@angular/common';
 import { FileModel } from 'src/app/shared/models/file.model';
 import { LookupsService } from 'src/app/core/services/lookups.service';
@@ -369,17 +369,30 @@ export class TeamMemberProfileComponent implements OnInit, AfterViewInit, OnChan
     this.updateTeamMemberModel = Object.assign(this.updateTeamMemberModel, this.teamMemberForm.value);
     this.updateTeamMemberModel.countryId = this.countries.find(f => f.value == this.updateTeamMemberModel.countryId)?.key!;
 
-    this.teamMemberService.updateTeamMember(teamMemberId, this.updateTeamMemberModel).subscribe({
+    // Details first, then (only if a new photo was selected) the photo. Success and navigation happen
+    // only after both finished; on failure the edit form stays open so nothing typed or selected is lost.
+    let step = 'Update details';
+    this.teamMemberService.updateTeamMember(teamMemberId, this.updateTeamMemberModel).pipe(
+      switchMap((): Observable<any> => {
+        step = 'Photo upload';
+        return this.fileList.length > 0
+          ? this.teamMemberService.uploadImage(teamMemberId, this.fileList)
+          : of(null);
+      })
+    ).subscribe({
       next: () => {
         this.isEdit = false;
         this.isBlocked = false;
-        this.uploadImage(this.teamMemberId);
+        this.isFormSubmitted = false;
+        this.fileList = [];
         this.toasterService.successfullyUpdated("Team Member");
         this.router.navigate(['admin/team-member']);
       },
-      error: (err: ErrorResponse) => {
-        this.toasterService.error(err);
+      error: (err: any) => {
         this.isBlocked = false;
+        this.isFormSubmitted = false;
+        const detail = err?.errors?.[0]?.value?.[0] ?? 'The request failed. Please try again.';
+        this.toasterService.error({ traceId: err?.traceId ?? null, success: false, errors: [{ key: `${step} failed`, value: [detail] }] } as ErrorResponse);
       },
     });
   }
